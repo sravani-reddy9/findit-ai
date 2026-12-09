@@ -1,0 +1,95 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.admin == true ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    // Users collection: users can read/update their own safe profile fields, never elevate role
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow create: if isOwner(userId)
+        && (!('role' in request.resource.data) || request.resource.data.role == 'user');
+      allow update: if (isOwner(userId)
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.uid == resource.data.uid)
+        || isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // Public-safe reports: readable by authenticated users, writable only by owner or admin
+    match /reports/{reportId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.ownerUid == request.auth.uid;
+      allow update, delete: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+    }
+
+    // Private ownership clues & expected answers: strictly server-only (Firebase Admin SDK)
+    match /reportSecrets/{reportId} {
+      allow read, write: if false;
+    }
+
+    // Matches, verifications, recoveries, notifications, and AI caches:
+    // Managed by backend Admin SDK to prevent tampering or private clue leaks.
+    match /matches/{matchId} {
+      allow read: if isSignedIn() && (
+        resource.data.lostOwnerUid == request.auth.uid ||
+        resource.data.foundOwnerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow write: if false;
+    }
+
+    match /verifications/{verificationId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow update: if isSignedIn()
+        && resource.data.userId == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
+      allow create, delete: if false;
+    }
+
+    match /recoveries/{recoveryId} {
+      allow read: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.finderUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow write: if false;
+    }
+
+    match /adminConfig/{docId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    match /imageAnalysisCache/{hash} {
+      allow read, write: if false;
+    }
+
+    match /agentWorkflowRuns/{runId} {
+      allow read: if isAdmin();
+      allow write: if false;
+    }
+
+    // Default deny for any unmatched path
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
